@@ -653,6 +653,9 @@ threads[#threads+1] = function()
                 max_scroll = math.max(0, #transporters-((end_h-start_h)+1))
                 status = "select"
                 timeout = os.epoch("utc")+10000
+                table.sort(transporters, function (a, b)
+                    return a.name < b.name
+                end)
                 os.queueEvent("jjs_drawgui")
             end
         else

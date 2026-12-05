@@ -1,6 +1,8 @@
 local spatial = peripheral.find("ae2:spatial_io_port")
 local quantum = peripheral.find("quantumEntangloporter")
 
+local relay = peripheral.find("redstone_relay")
+
 local modem
 
 for k,v in pairs({peripheral.find("modem")}) do
@@ -462,6 +464,15 @@ threads[#threads+1] = function()
                         status = "contact"
                         os.queueEvent("jjs_drawgui")
 
+                        if relay then
+                            relay.setOutput("back", true)
+                            if not relay.getInput("front") then
+                                repeat
+                                    os.pullEvent("redstone")
+                                until relay.getInput("front")
+                            end
+                        end
+
                         local freq_name = "STN_"..save_data.network.."_1"
 
                         setFrequency(freq_name)
@@ -479,7 +490,7 @@ threads[#threads+1] = function()
 
                         rednet.send(item.sender, "start_exchange", "jjs_stn_main")
 
-                        local fails = 0
+                        local max_time = os.epoch("utc")+10000
                         while true do
                             local sender, msg, prot = rednet.receive("jjs_stn_main", 0.5)
                             if sender then
@@ -496,14 +507,14 @@ threads[#threads+1] = function()
                                     status = "splash"
                                     os.queueEvent("jjs_drawgui")
                                     setFrequency("STN_"..save_data.network.."_0")
+
+                                    if relay then
+                                        relay.setOutput("back", false)
+                                    end
                                     break
-                                else
-                                    fails = fails + 1
                                 end
-                            else
-                                fails = fails + 1
                             end
-                            if fails > 4 then
+                            if os.epoch("utc") >= max_time then
                                 spatial.pullItems(peripheral.getName(quantum), 1)
                                 sleep(0.5)
                                 rs.setOutput(spatial_side, true)
@@ -514,6 +525,10 @@ threads[#threads+1] = function()
 
                                 error("No response, emergency re-materialized")
                                 setFrequency("STN_"..save_data.network.."_0")
+
+                                if relay then
+                                    relay.setOutput("back", false)
+                                end
                                 break
                             end
                         end
@@ -674,6 +689,15 @@ threads[#threads+1] = function()
                 status = "incoming"
                 os.queueEvent("jjs_drawgui")
 
+                if relay then
+                    relay.setOutput("back", true)
+                    if not relay.getInput("front") then
+                        repeat
+                            os.pullEvent("redstone")
+                        until relay.getInput("front")
+                    end
+                end
+
                 setFrequency(freq_name)
 
                 local spatial_side = peripheral.getName(spatial)
@@ -699,6 +723,10 @@ threads[#threads+1] = function()
                 os.queueEvent("jjs_drawgui")
 
                 setFrequency("STN_"..save_data.network.."_0")
+
+                if relay then
+                    relay.setOutput("back", false)
+                end
             end
         end
     end
@@ -733,6 +761,29 @@ threads[#threads+1] = function()
         end
 
         sleep(0.25)
+    end
+end
+
+threads[#threads+1] = function()
+    while true do
+        local ev = {os.pullEvent()}
+        if ev[1] == "peripheral" or ev[1] == "peripheral_detach" then
+            mon = peripheral.find("monitor")
+            monitor_mode = false
+            if mon then
+                monitor_mode = true
+                mon.setTextScale(0.5)
+                term.redirect(term.native())
+                term.clear()
+                term.redirect(mon)
+            else
+                term.redirect(term.native())
+            end
+
+            w, h = term.getSize()
+
+            os.queueEvent("jjs_drawgui")
+        end
     end
 end
 

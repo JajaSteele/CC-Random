@@ -236,6 +236,7 @@ end
 local curve = require("ccryptolib.x25519")
 local sha256 = require("ccryptolib.sha256")
 local random = require("ccryptolib.random")
+local cc20 = require("ccryptolib.chacha20")
 
 local save_data = {}
 if fs.exists("/.jtcs_data.txt") then
@@ -268,11 +269,12 @@ if not save_data.password then
     print("(16 characters max.)")
     local new_password_raw = read():sub(1, 16)
     if new_password_raw ~= "" then
-        save_data.password = sha256.pbkdf2(new_password_raw, "", 512)
+        save_data.password_salt = random.random(16)
+        save_data.password = sha256.pbkdf2(new_password_raw, save_data.password_salt, 512)
         print("Enter the password again to confirm")
         while true do
             local password_check_raw = read():sub(1, 16)
-            if save_data.password == sha256.pbkdf2(password_check_raw, "", 512) then
+            if save_data.password == sha256.pbkdf2(password_check_raw, save_data.password_salt, 512) then
                 print("Password configured successfully!")
                 break
             else
@@ -292,41 +294,152 @@ else
     error("No modem! Add a wireless or ender modem first")
 end
 
+local w, h = term.getSize()
+
 local keyring = {}
 
 local threads = {}
 
-threads[#threads+1] = function() --NETWORK-IN THREAD
-    print("Starting network input thread")
+local used_nonces = {}
+local function getNonce()
     while true do
-        local _, sender, msg, prot = os.pullEvent("rednet_message")
-        if prot == "jjs_jtcs" and type(msg) == "table" then
-            print("Received cmd '"..(msg.command or "NONE").."' from sender '"..sender.."'")
-            if msg.command == "init" then
-                print("Generating local key pair..")
-                local new_private = sha256.pbkdf2(random.random(32), random.random(16), 512)
-                local new_public = curve.publicKey(new_private)
-
-                local new_shared = curve.exchange(new_private, msg.data.key)
-                keyring[sender] = {
-                    private=new_private,
-                    public=new_public,
-                    shared=new_shared
-                }
-
-                print("Exchanging public key..")
-                rednet.send(sender, {
-                    command="init",
-                    data={
-                        key=new_public,
-                        need_password=(save_data.password ~= nil)
-                    }
-                }, "jjs_jtcs_c")
-            end
+        local new_nonce = random.random(12)
+        if not used_nonces[new_nonce] then
+            used_nonces[new_nonce] = true
+            return new_nonce
         end
     end
 end
 
-print("STARTING THREADS")
+local function log(str)
+    local str = os.date("[%H:%M:%S] ")..str
+    print(str)
+    fill(1,1,w,1,colors.gray)
+    fill(1,2,w,2, colors.black)
+    local lx = write(2,1,"Server ID: ", colors.gray, colors.white)
+    write(lx+1, 1, tostring(os.getComputerID()), colors.gray, colors.lightBlue)
+end
+
+local function sendFeedback(target, feedback_data, request_id, need_encrypt)
+    if keyring[target] and keyring[target].shared then
+        --log("Sending feedback to "..target.." with request ID "..request_id.." in encrypted mode")
+
+        local key = keyring[target].shared
+
+        local data_to_encrypt = {
+            userdata = feedback_data,
+        }
+
+        local nonce = getNonce()
+
+        local encrypted_data = cc20.crypt(key, tostring(nonce), textutils.serialise(data_to_encrypt), 20, 1)
+
+        local rednet_data = {
+            request_id = request_id,
+            nonce=nonce,
+            data=encrypted_data,
+        }
+
+        rednet.send(
+            target,
+            rednet_data,
+            "jjs_jtcs_fb"
+        )
+        return true
+    elseif need_encrypt then
+        --log("Unable to send feedback to "..target.." with request ID "..request_id)
+        return nil, "no_shared_key", "The target id doesn't have a corresponding shared key"
+    else
+        --log("Sending feedback to "..target.." with request ID "..request_id.." in raw mode")
+        local rednet_data = {
+            request_id = request_id,
+            data=feedback_data,
+        }
+
+        rednet.send(
+            target,
+            rednet_data,
+            "jjs_jtcs_fb"
+        )
+        return true
+    end
+end
+
+threads[#threads+1] = function() --NETWORK-IN THREAD
+    log("Starting network input thread")
+    while true do
+        local _, sender, msg, prot = os.pullEvent("rednet_message")
+        local stat, err = pcall(function()
+            if prot == "jjs_jtcs" and type(msg) == "table" then
+                log("Received a message from "..sender)
+                local data
+                if type(msg.data) == "string" and msg.nonce and keyring[sender] and keyring[sender].shared then
+                    log("Message type is: Encrypted")
+                    local key = keyring[sender].shared
+                    local decrypted_data = cc20.crypt(key, tostring(msg.nonce), msg.data, 20, 1)
+                    local raw_data = textutils.unserialise(decrypted_data)
+
+                    if save_data.password then
+                        log("Server requires a password")
+                        if raw_data.userdata.command == "ping" then
+                            log("Request is a ping, ignoring password")
+                        else
+                            if raw_data.password then
+                                log("Request has given a password")
+                                local hash = sha256.pbkdf2(raw_data.password, save_data.password_salt or "", 512)
+                                if save_data.password == hash then
+                                    log("Password is valid")
+                                else
+                                    log("Invalid password from "..sender)
+                                    sendFeedback(sender, {stat=false, detail="Invalid password"}, msg.request_id, true)
+                                    return
+                                end
+                            else
+                                log("Missing password from "..sender)
+                                sendFeedback(sender, {stat=false, detail="Invalid password"}, msg.request_id, true)
+                                return
+                            end
+                        end
+                    end
+
+                    data = raw_data.userdata
+                elseif type(msg.data) == "table" then
+                    log("Message type is: Raw")
+                    data = msg.data
+                end
+                
+                log("Received cmd '"..(data.command or "NONE").."' from sender '"..sender.."'")
+                if data.command == "init" then
+                    log("Generating local key pair..")
+                    local new_private = sha256.pbkdf2(random.random(32), random.random(16), 512)
+                    local new_public = curve.publicKey(new_private)
+
+                    local new_shared = curve.exchange(new_private, data.key)
+                    keyring[sender] = {
+                        private=new_private,
+                        public=new_public,
+                        shared=new_shared
+                    }
+
+                    log("Exchanging public key..")
+                    rednet.send(sender, {
+                        data={
+                            command="init",
+                            key=new_public,
+                            need_password=(save_data.password ~= nil)
+                        }
+                    }, "jjs_jtcs_c")
+                elseif data.command == "test_password" and save_data.password then
+                    sendFeedback(sender, {stat=true, detail="Correct password"}, msg.request_id, true)
+                elseif data.command == "ping" then
+                    --log("Responding to ping")
+                    sendFeedback(sender, {stat=true, detail="Pong uwu"}, msg.request_id, false)
+                end
+            end
+        end)
+    end
+end
+
+log("STARTING THREADS")
 os.queueEvent("jjs_drawgui")
 parallel.waitForAll(table.unpack(threads))

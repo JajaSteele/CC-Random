@@ -160,6 +160,8 @@ local function writeWrap(x,y,text,bg,fg, min_x, max_x, target)
     local old_bg = term.getBackgroundColor()
     local old_fg = term.getTextColor()
 
+    
+
     if bg then
         term.setBackgroundColor(bg)
     end
@@ -171,6 +173,9 @@ local function writeWrap(x,y,text,bg,fg, min_x, max_x, target)
 
     local w,h = term.getSize()
     local init_x, init_y = term.getCursorPos()
+
+    local min_x = min_x or x
+    local max_x = max_x or w
 
     for word in text:gmatch("[^%s]+") do
         if #word < max_x-min_x then
@@ -288,14 +293,20 @@ local curve = require("ccryptolib.x25519")
 local sha256 = require("ccryptolib.sha256")
 local random = require("ccryptolib.random")
 local cc20 = require("ccryptolib.chacha20")
+local cb = peripheral.find("chat_box")
 
 local logs = {}
+local chat_queue = {}
 
 local allow_print = true
 local function log(str)
+    local str = os.date("[%H:%M:%S] ")..str
     table.insert(logs, 1, str)
     if #logs > 256 then
         table.remove(logs, #logs)
+    end
+    if cb then
+        chat_queue[#chat_queue+1] = str
     end
     if allow_print then
         print(str)
@@ -310,35 +321,84 @@ random.initWithTiming()
 local modem = peripheral.find("modem")
 rednet.open(peripheral.getName(modem))
 
+local used_nonces = {}
+local function getNonce()
+    while true do
+        local new_nonce = random.random(12)
+        if not used_nonces[new_nonce] then
+            used_nonces[new_nonce] = true
+            return new_nonce
+        end
+    end
+end
+
+local enable_ping = false
+
 local keyring = {}
 
 local threads = {}
 
-local data = {}
+local state_data = {}
 
 local buttons = {}
 
 local nonce = 0
 
-local function encryptSend(target, data)
+local function encryptSend(target, data, timeout)
     if keyring[target] and keyring[target].shared then
         local key = keyring[target].shared
-        local encrypted_data = cc20.crypt(key, nonce, textutils.serialise(data), 20, 1)
-        nonce = nonce + 1
+
+        local data_to_encrypt = {
+            userdata = data,
+            password = keyring[target].password
+        }
+
+        local nonce = getNonce()
+
+        local encrypted_data = cc20.crypt(key, tostring(nonce), textutils.serialise(data_to_encrypt), 20, 1)
         local request_id = math.random(10000, 99999)
 
         local rednet_data = {
             request_id = request_id,
-            data=encrypted_data
+            nonce=nonce,
+            data=encrypted_data,
         }
 
         rednet.send(
-            data.target_id,
-            rednet_data
+            target,
+            rednet_data,
             "jjs_jtcs"
         )
+        local timer = os.startTimer(tonumber(timeout) or 5)
+
+        while true do
+            local ev = {os.pullEvent()}
+            if ev[1] == "timer" and ev[2] == timer then
+                return nil, "no_feedback", "The target server didn't answer to the request"
+            elseif ev[1] == "rednet_message" and ev[2] == target and ev[4] == "jjs_jtcs_fb" then
+                --log("Received a feedback packet")
+                local msg = ev[3]
+                if type(msg) == "table" then
+                    if msg.request_id == request_id then
+                        --log("Feedback packet matches current request id")
+                        if type(msg.data) == "string" and msg.nonce then
+                            --log("Feedback packet will be decrypted")
+                            local decrypted_data = cc20.crypt(key, tostring(msg.nonce), msg.data, 20, 1)
+                            log(decrypted_data)
+                            os.cancelTimer(timer)
+                            return true, textutils.unserialise(decrypted_data).userdata
+                        elseif type(msg.data) == "table" then
+                            --log("Feedback packet is already decrypted")
+                            log(textutils.serialise(msg.data))
+                            os.cancelTimer(timer)
+                            return true, msg.data
+                        end
+                    end
+                end
+            end 
+        end
     else
-        return nil, "no_shared_key", "The target id doesn't have a shared key saved"
+        return nil, "no_shared_key", "The target id doesn't have a corresponding shared key"
     end
 end
 
@@ -423,46 +483,50 @@ local function addButton(x,y, x2,y2, func)
     }
 end
 
-local menus = {
+local menus
+local menus_map
+local cmenu
+
+menus = {
     {
         name="Connect",
         visible=false,
         id="connect",
         func=function()
             local lx = write(2,3, "Target Server ID:", colors.black, colors.lightGray)
-            local lx2 = write(lx+1, 3, data.target_id or "N/A", colors.black, colors.white)
+            local lx2 = write(lx+1, 3, state_data.target_id or "N/A", colors.black, colors.white)
             addTextInput(lx+1, 3, lx+1+5, 5, colors.black, colors.yellow, function()
-                return data.target_id or ""
+                return state_data.target_id or ""
             end, "%d", function(inp)
                 local new_id = tonumber(inp)
                 if new_id then
-                    data.target_id = new_id
+                    state_data.target_id = new_id
                 end
             end)
             local _, ly = writeWrap(3,4, "You can find the ID on the computer that is connected to your tardis' console or interface", colors.black, colors.gray, 3, w-2)
 
-            lx = write(2, ly+2, "Connect", colors.black, data.target_id and colors.lime or colors.red)
-            if data.target_id then
+            lx = write(2, ly+2, "Connect", colors.black, state_data.target_id and colors.lime or colors.red)
+            if state_data.target_id then
                 addButton(2, ly+2, lx, ly+2, function(btn)
                     local new_private = sha256.pbkdf2(random.random(32), random.random(16), 512)
                     local new_public = curve.publicKey(new_private)
 
-                    keyring[data.target_id] = {
+                    keyring[state_data.target_id] = {
                         private=new_private,
                         public=new_public
                     }
 
                     rednet.send(
-                        data.target_id,
+                        state_data.target_id,
                         {
-                            command="init",
                             data={
+                                command="init",
                                 key=new_public
                             }
                         },
                         "jjs_jtcs"
                     )
-                    data.awaiting_init = true
+                    state_data.awaiting_init = true
                 end)
             end
         end
@@ -472,7 +536,7 @@ local menus = {
         visible=false,
         id="password",
         func=function()
-            local password = keyring[data.target_id].password
+            local password = keyring[state_data.target_id].password
             write(2,3, "Server Password:", colors.black, colors.lightGray)
             if password then
                 write(3,4, string.rep("*", #password), colors.black, colors.red)
@@ -480,52 +544,120 @@ local menus = {
                 write(3,4, "Enter Password", colors.black, colors.red)
             end
             addTextInput(3, 4, w-2, 16, colors.black, colors.red, function()
-                return keyring[data.target_id].password or ""
+                return keyring[state_data.target_id].password or ""
             end, ".", function(inp)
-                keyring[data.target_id].password = inp
+                keyring[state_data.target_id].password = inp
             end, "*")
-            local _, ly = writeWrap(3,6, "The server you're trying to connect to (ID "..data.target_id..") requires a password.", colors.black, colors.gray, 3, w-2)
+            local _, ly = writeWrap(3,6, "The server you're trying to connect to (ID "..state_data.target_id..") requires a password.", colors.black, colors.gray, 3, w-2)
 
-            local lx = write(2, ly+2, "Confirm", colors.black, keyring[data.target_id].password and colors.lime or colors.red)
+            local lx = write(2, ly+2, "Confirm", colors.black, keyring[state_data.target_id].password and colors.lime or colors.red)
+
+            writeWrap(2, ly+4, state_data.feedback_password or "", colors.black, colors.red)
+
             addButton(2, ly+2, lx, ly+2, function(btn)
-                rednet.send(
-                    data.target_id,
-                    {
-                        command="init",
-                        data={
-                            key=new_public
-                        }
-                    },
-                    "jjs_jtcs"
-                )
+                local stat, msg = encryptSend(state_data.target_id, {
+                    command="test_password",
+                })
+                if not stat then
+                    state_data.feedback_password = "No response from server"
+                else
+                    if not msg.stat then
+                        state_data.feedback_password = msg.detail
+                    else
+                        state_data.feedback_password = "Password accepted!"
+                        cmenu = menus_map.main
+                    end
+                end
             end)
         end
     },
+    {
+        name="Tardis Control",
+        visible=false,
+        id="main",
+        func=function()
+            
+        end
+    }
 }
 
-local menus_map = {}
+menus_map = {}
 for k,v in pairs(menus) do
     menus_map[v.id] = v
 end
 
-local cmenu = menus_map.connect
+cmenu = menus_map.connect
 
 threads[#threads+1] = function() --NETWORK-IN THREAD
     log("Starting network input thread")
     while true do
         local _, sender, msg, prot = os.pullEvent("rednet_message")
         if prot == "jjs_jtcs_c" and type(msg) == "table" then
-            log("Received cmd '"..(msg.command or "NONE").."' from sender '"..sender.."'")
-            if msg.command == "init" and data.awaiting_init then
+            local data
+            if type(msg.data) == "string" and msg.nonce and keyring[sender] and keyring[sender].shared then
+                local key = keyring[sender].shared
+                local decrypted_data = cc20.crypt(key, msg.nonce, msg.data, 20, 1)
+                local raw_data = textutils.unserialise(decrypted_data)
+                data = raw_data.userdata
+            elseif type(msg.data) == "table" then
+                data = msg.data
+            end
+            log("Received cmd '"..(data.command or "NONE").."' from sender '"..sender.."'")
+            if data.command == "init" and state_data.awaiting_init then
                 log("Generating key pair..")
-                keyring[sender].shared = curve.exchange(keyring[sender].private, msg.data.key)
-                if msg.data.need_password then
+                keyring[sender].shared = curve.exchange(keyring[sender].private, data.key)
+                enable_ping = true
+                if data.need_password then
                     cmenu = menus_map.password
                     os.queueEvent("jjs_drawgui")
                 end
-                data.awaiting_init = false
+                state_data.awaiting_init = false
             end
         end
+    end
+end
+
+threads[#threads+1] = function() --NETWORK PING THREAD
+    log("Starting network ping thread")
+    local next_ping_time = os.epoch("utc")+2000
+    state_data.missed_pings = 0
+    while true do
+        --break
+        --log("Waiting for next ping")
+        repeat
+            sleep(0.25)
+        until enable_ping and os.epoch("utc") >= next_ping_time
+        
+        --log("Sending ping")
+        local stat, data = encryptSend(state_data.target_id, {
+            command="ping"
+        }, 2)
+
+        if stat then
+            --log("Ping responded")
+            local new_state = 0
+            if state_data.missed_pings ~= new_state then
+                os.queueEvent("jjs_drawgui")
+            end
+            state_data.missed_pings = new_state
+        else
+            --log("Ping missed: "..tostring(data))
+            if state_data.missed_pings > 4 then
+                --log("More than 5 missed pings, considering offline")
+                cmenu = menus_map.connect
+                state_data.missed_pings = 0
+                os.queueEvent("jjs_drawgui")
+                enable_ping = false
+            else
+                local new_state = state_data.missed_pings + 1
+                if state_data.missed_pings ~= new_state then
+                    os.queueEvent("jjs_drawgui")
+                end
+                state_data.missed_pings = new_state
+            end
+        end
+
+        next_ping_time = os.epoch("utc")+2000
     end
 end
 
@@ -534,8 +666,15 @@ threads[#threads+1] = function() --GUI DRAW THREAD
     while true do
         os.pullEvent("jjs_drawgui")
         term.clear()
-        fill(1,1, w,1, colors.gray)
-        write(2,1, cmenu.name, colors.gray, colors.white)
+        if state_data.missed_pings > 0 then
+            fill(1,1, w,1, colors.red)
+            local lw = write(2,1, "DISCONNECTED", colors.red, colors.yellow)
+            write(lw+2, 1, "\x07 \x07 \x07 \x07 \x07 ", colors.red, colors.white)
+            write(lw+2, 1, string.rep("\xBA ", state_data.missed_pings), colors.red, colors.lightGray)
+        else
+            fill(1,1, w,1, colors.gray)
+            write(2,1, cmenu.name, colors.gray, colors.white)
+        end
         buttons = {}
         if cmenu.func then
             cmenu.func()
@@ -561,6 +700,20 @@ threads[#threads+1] = function() --INPUT THREAD
                     os.queueEvent("jjs_drawgui")
                 end
             end
+        end
+    end
+end
+
+if cb then
+    threads[#threads+1] = function() --CHAT THREAD
+        log("Starting chat (debug) thread")
+        local cooldown = (cb.getConfiguration().operations.chatMessage.defaultCooldown/1000)+0.1
+        while true do
+            if chat_queue[1] then
+                cb.sendMessage(chat_queue[1], {prefix="JTCS Client "..os.getComputerID()})
+                table.remove(chat_queue, 1)
+            end
+            sleep(cooldown)
         end
     end
 end

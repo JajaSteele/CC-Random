@@ -63,6 +63,8 @@ if not fs.exists("/ccryptolib") then
     fs.makeDir("/ccryptolib/internal")
     shell.run("wget https://github.com/migeyel/ccryptolib/raw/refs/heads/main/ccryptolib/internal/util.lua /ccryptolib/internal/util.lua")
     shell.run("wget https://github.com/migeyel/ccryptolib/raw/refs/heads/main/ccryptolib/internal/packing.lua /ccryptolib/internal/packing.lua")
+    shell.run("wget https://github.com/migeyel/ccryptolib/raw/refs/heads/main/ccryptolib/internal/hw.lua /ccryptolib/internal/hw.lua")
+    shell.run("wget https://github.com/migeyel/ccryptolib/raw/refs/heads/main/ccryptolib/config.lua /ccryptolib/config.lua")
 end
 local rand = require "ccryptolib.random"
 local chacha20 = require "ccryptolib.chacha20"

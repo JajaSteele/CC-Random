@@ -318,7 +318,14 @@ local w, h = term.getSize()
 log("Initializing random")
 random.initWithTiming()
 
-local modem = peripheral.find("modem")
+local modem
+
+for k,v in pairs({peripheral.find("modem")}) do
+    if v.isWireless() then
+        modem = v
+    end
+end
+
 rednet.open(peripheral.getName(modem))
 
 local used_nonces = {}

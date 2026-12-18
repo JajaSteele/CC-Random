@@ -286,7 +286,14 @@ if not save_data.password then
     end
     writeSave()
 end
-local modem = peripheral.find("modem")
+local modem
+
+for k,v in pairs({peripheral.find("modem")}) do
+    if v.isWireless() then
+        modem = v
+    end
+end
+
 if modem then
     print("Activating rednet on modem '"..peripheral.getName(modem).."'")
     rednet.open(peripheral.getName(modem))

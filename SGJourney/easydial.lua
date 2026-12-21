@@ -1,4 +1,4 @@
-local script_version = "1.33"
+local script_version = "1.34"
 
 local sg = peripheral.find("basic_interface") or peripheral.find("crystal_interface") or peripheral.find("advanced_crystal_interface")
 local env_detector = peripheral.find("environmentDetector")
@@ -707,6 +707,9 @@ local function dialThread()
                         sg.closeChevron()
                     else
                         sg.encodeChevron()
+                    end
+                    if v.num == 0 then
+                        sg.engageStargate()
                     end
                 end
                 address[k].dialing = false

@@ -1,4 +1,4 @@
-local script_version = "1.34"
+local script_version = "1.35"
 
 local sg = peripheral.find("basic_interface") or peripheral.find("crystal_interface") or peripheral.find("advanced_crystal_interface")
 local env_detector = peripheral.find("environmentDetector")
@@ -708,9 +708,9 @@ local function dialThread()
                     else
                         sg.encodeChevron()
                     end
-                    if v.num == 0 then
-                        sg.engageStargate()
-                    end
+                end
+                if v.num == 0 then
+                    sg.engageStargate()
                 end
                 address[k].dialing = false
                 address[k].dialed = true
@@ -758,7 +758,7 @@ local function autoDialbackThread()
 end
 
 local dial_book = {
-    {name="Earth", address={31,21,11,1,16,14,18,12}},
+    {name="Earth", address={27,25,4,35,10,28}},
     {name="Nether", address={27,23,4,34,12,28}},
     {name="The End", address={13,24,2,19,3,30}},
     {name="Abydos", address={26,6,14,31,11,29}},

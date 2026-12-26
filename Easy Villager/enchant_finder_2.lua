@@ -17,7 +17,7 @@ while true do
                         print(enchant.displayName)
                         print("")
                         if enchant.name:lower():match(filter) or enchant.displayName:lower():match(filter) then
-                            speaker.playSound("minecraft:entity.player.levelup", 3, 1)
+                            speaker.playSound("minecraft:ui.toast.challenge_complete", 3, 1)
                             print("Found matching enchant:\n"..enchant.displayName.." ("..enchant.name..")")
                             print("Press any key to continue")
                             os.pullEvent("key")

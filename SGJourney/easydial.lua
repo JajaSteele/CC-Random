@@ -1,8 +1,30 @@
-local script_version = "1.35"
+local script_version = "1.36"
 
 local sg = peripheral.find("basic_interface") or peripheral.find("crystal_interface") or peripheral.find("advanced_crystal_interface")
 local env_detector = peripheral.find("environmentDetector")
 local uni_scanner = peripheral.find("universal_scanner")
+
+local relay = peripheral.find("redstone_relay")
+
+local function closeIris()
+    if sg.closeIris then
+        if relay then
+            relay.setAnalogOutput("front", 5)
+        else
+            sg.closeIris()
+        end
+    end
+end
+
+local function openIris()
+    if sg.closeIris then
+        if relay then
+            relay.setAnalogOutput("front", 15)
+        else
+            sg.openIris()
+        end
+    end
+end
 
 local sgmsg = {}
 sgmsg.send = function(protocol, message)
@@ -16,7 +38,8 @@ local function log_to_file(txt)
         data = old_io:read("*a")
         old_io:close()
     end
-    data = data .. os.date("\n[%H.%M.%S] > ") .. txt
+    local ms = string.format("%03d", os.epoch("utc")%1000)
+    data = data .. os.date("\n[%H.%M.%S."..ms.."] > ") .. txt
     local new_io = io.open(".debug.log", "w")
     new_io:write(data)
     new_io:close()
@@ -69,10 +92,18 @@ if config.iris_anti_kawoosh == nil then config.iris_anti_kawoosh = false end
 if config.iris_protection == nil then config.iris_protection = false end
 
 print("Checking for iris..")
+if sg.getIrisProgressPercentage() > 50 then
+    openIris()
+    closeIris()
+else
+    closeIris()
+    openIris()
+end
 if sg.isStargateConnected() and sg.getChevronsEngaged() < 3 and sg.closeIris then
     if (config.iris_control and not sg.isStargateDialingOut()) or config.iris_anti_kawoosh then
         print("Closing iris")
-        sg.closeIris()
+        closeIris()
+        log_to_file("CLOSING IRIS FROM startup")
     end
 end
 local anti_kawoosh_check = false
@@ -279,15 +310,25 @@ local function addressLookupCached(lookup_value)
 
     local id_to_send = config.address_book_id or 0
     if type(lookup_value) == "string" then
+        lookup_value = lookup_value:gsub("-0-")
+        lookup_value = lookup_value:gsub("-0")
         if address_cache[lookup_value] then
             return address_cache[lookup_value]
         end
         rednet.send(id_to_send, lookup_value, "jjs_sg_lookup_name")
     elseif type(lookup_value) == "table" then
-        if address_cache[(table.concat(lookup_value, "-"))] then
-            return address_cache[(table.concat(lookup_value, "-"))]
+        local new_value = {}
+        if tonumber(lookup_value[#lookup_value]) == 0 then
+            for k,v in ipairs(lookup_value) do
+                if tonumber(v) ~= 0 then
+                    new_value[#new_value+1] = v
+                end
+            end
         end
-        rednet.send(id_to_send, lookup_value, "jjs_sg_lookup_address")
+        if address_cache[(table.concat(new_value, "-"))] then
+            return address_cache[(table.concat(new_value, "-"))]
+        end
+        rednet.send(id_to_send, new_value, "jjs_sg_lookup_address")
     end
 
     for i1=1, 5 do
@@ -661,7 +702,7 @@ local function inputThread()
 
                         --log_to_file("Gate Disconnected")
                         if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                            sg.openIris()
+                            openIris()
                         end
                         fancyReboot()
                         return
@@ -710,6 +751,9 @@ local function dialThread()
                     end
                 end
                 if v.num == 0 then
+                    if config.iris_anti_kawoosh then
+                        closeIris()
+                    end
                     sg.engageStargate()
                 end
                 address[k].dialing = false
@@ -788,7 +832,7 @@ local function lastAddressSaverThread()
     end
     while true do
         local event = {os.pullEvent()}
-        if (event[1] == "stargate_incoming_wormhole" and (event[3] and event[3] ~= {})) or (event[1] == "stargate_outgoing_wormhole") then
+        if (event[1] == "stargate_incoming_wormhole" and (event[3] and event[3] ~= {})) or (event[1] == "stargate_stargate_engaged") then
             local old_last_address = table.concat(last_address, " ")
             last_address = event[3]
             if event[1] == "stargate_incoming_wormhole" then
@@ -821,7 +865,7 @@ local function disconnectListener()
         clearGate()
         log_to_file("Gate Disconnected by SGW")
         if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-            sg.openIris()
+            openIris()
         end
         fancyReboot()
     end
@@ -943,9 +987,10 @@ local function mainThread()
             parallel.waitForAll(inputThread, dialThread, autoDialbackThread, disconnectListener, lastAddressSaverThread)
         elseif mode == 9 then
             if sg.getIrisProgressPercentage() > 50 then
-                sg.openIris()
+                openIris()
             else
-                sg.closeIris()
+                closeIris()
+                log_to_file("CLOSING IRIS FROM input THREAD")
             end
         elseif mode == 10 then
             term.clear()
@@ -1013,7 +1058,7 @@ local function mainRemoteCommands()
             clearGate()
             log_to_file("Gate Disconnected by SGW")
             if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                sg.openIris()
+                openIris()
             end
             fancyReboot()
         elseif protocol == "jjs_sg_getlabel" then
@@ -1038,7 +1083,7 @@ local function mainFailsafe()
         if event == "stargate_reset" and code < 0 and msg ~= "interrupted_by_incoming_connection" then
             log_to_file("Gate Disconnected by Incoming Connection")
             if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                sg.openIris()
+                openIris()
             end
             fancyReboot()
             return
@@ -1165,7 +1210,7 @@ local function gateMonitor()
                 else
                     writeToDisplayLink("Incoming Wormhole", "Unknown Origin", true, true, false)
                 end
-            elseif event[1] == "stargate_outgoing_wormhole" and not is_dialing then
+            elseif event[1] == "stargate_stargate_engaged" and not is_dialing then
                 screensaver_text = "  Outgoing Wormhole  "
                 screensaver_color = colors.green
                 if event[3] then
@@ -1246,7 +1291,7 @@ local function rawAbsoluteListener()
                 clearGate()
                 log_to_file("Gate Disconnected by SGW")
                 if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                    sg.openIris()
+                    openIris()
                 end
                 fancyReboot()
             end
@@ -1264,7 +1309,7 @@ local function rawAbsoluteListener()
                     clearGate()
                     log_to_file("Gate Disconnected by SGW")
                     if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                        sg.openIris()
+                        openIris()
                     end
                     fancyReboot()
                 else
@@ -1336,7 +1381,7 @@ local function rawCommandListener()
             clearGate()
             log_to_file("Gate Disconnected by SGW")
             if config.iris_protection and (not config.iris_control or config.iris_control and sg.isStargateDialingOut()) and sg.getIris() then
-                sg.openIris()
+                openIris()
             end
             fancyReboot()
         end
@@ -1405,14 +1450,15 @@ local function irisControlThread()
             if data[1] == "transceiver_transmission_received" then
                 local event, int, freq, code, correct = table.unpack(data)
                 if correct and (sg.isWormholeOpen() or not sg.isStargateConnected()) then
-                    sg.openIris()
+                    openIris()
                 end
             elseif data[1] == "stargate_incoming_connection" then
-                sg.closeIris()
-            elseif (data[1] == "stargate_chevron_engaged" and data[6] == 0 and not data[5] and sg.isStargateConnected()) then
-                sg.openIris()
+                closeIris()
+                log_to_file("CLOSING IRIS FROM iris control THREAD")
+            elseif (data[1] == "stargate_stargate_engaged" and sg.isStargateConnected()) then
+                openIris()
             elseif data[1] == "stargate_disconnected" then
-                sg.openIris()
+                openIris()
             end
         end
     end
@@ -1425,17 +1471,22 @@ local function irisAntiKawooshThread()
     end
     while true do
         local data = {os.pullEvent()}
+        if data[1] ~= "timer" then
+            log_to_file(data[1])
+        end
         if config.iris_anti_kawoosh then
-            if data[1] == "stargate_incoming_connection" or data[1] == "anti_kawoosh_await" or (data[1] == "stargate_chevron_engaged" and data[6] == 0 and not data[5]) then
-                sg.closeIris()
-                if not config.iris_control or data[1] == "stargate_chevron_engaged" or data[1] == "anti_kawoosh_await"  then
+            if data[1] == "stargate_incoming_connection" or data[1] == "anti_kawoosh_await" or data[1] == "stargate_stargate_engaged" then
+                log_to_file("CLOSING IRIS FROM anti kawoosh THREAD - Linked event: "..data[1])
+                closeIris()
+                log_to_file("FINISHED CLOSING IRIS FROM anti kawoosh THREAD - Linked event: "..data[1])
+                if not config.iris_control or data[1] == "stargate_stargate_engaged" or data[1] == "anti_kawoosh_await"  then
                     repeat
                         sleep(0.25)
                     until sg.isWormholeOpen() or not sg.isStargateConnected()
-                    sg.openIris()
+                    openIris()
                 end
             elseif data[1] == "stargate_disconnected" then
-                sg.openIris()
+                openIris()
             end
         end
     end
@@ -1456,27 +1507,29 @@ local function irisProtectionThread()
                     until not sg.isStargateConnected() or not sg.isStargateDialingOut() or sg.isWormholeOpen()
                 end
                 if iris_status and iris_status > 0 then
-                    sg.closeIris()
+                    closeIris()
+                    log_to_file("CLOSING IRIS FROM  THREAD")
                     repeat
                         sleep(0.5)
                     until trans.checkConnectedShielding() == 0 or not sg.isStargateConnected() or not sg.isStargateDialingOut()
-                    sg.openIris()
+                    openIris()
                 end
             end ]]
             while true do
                 local iris_status = trans.checkConnectedShielding()
                 if iris_status and iris_status > 0 and sg.isWormholeOpen() then
-                    sg.closeIris()
+                    closeIris()
+                    log_to_file("CLOSING IRIS FROM iris protection THREAD")
                     log_to_file("Closing Iris (Secure)")
                 else
                     if not ((config.iris_anti_kawoosh and not sg.isWormholeOpen()) or (sg.getIrisProgressPercentage() == 100 and not sg.isWormholeOpen())) then
-                        sg.openIris()
+                        openIris()
                     end
                 end
 
                 if not sg.isStargateConnected() or not sg.isStargateDialingOut() or not config.iris_protection then
                     if ((config.iris_anti_kawoosh or (not config.iris_control and not sg.isStargateDialingOut())) and sg.isWormholeOpen()) or not sg.isStargateConnected() then
-                        sg.openIris()
+                        openIris()
                         log_to_file("Opening Iris for Disconnect (Secure)")
                     end
                     break
@@ -1528,9 +1581,9 @@ end
 if sg.isStargateConnected() then
     if sg.isStargateDialingOut() then
         if sg.getConnectedAddress then
-            os.queueEvent("stargate_outgoing_wormhole", peripheral.getName(sg), sg.getConnectedAddress())
+            os.queueEvent("stargate_stargate_engaged", peripheral.getName(sg), sg.getConnectedAddress())
         else
-            os.queueEvent("stargate_outgoing_wormhole", nil)
+            os.queueEvent("stargate_stargate_engaged", nil)
         end
     else
     if sg.getConnectedAddress then

@@ -98,7 +98,7 @@ local function eventThread()
     while true do
         local event = {os.pullEvent()}
 
-        if event[1] == "stargate_incoming_wormhole" then
+        if event[1] == "stargate_incoming_connection" then
             if config.await_wormhole then
                 repeat
                     sleep()
@@ -108,7 +108,7 @@ local function eventThread()
             rs.setOutput(config.outgoing, false)
             rs.setOutput(config.idle, false)
             print("New State: incoming")
-        elseif event[1] == "stargate_outgoing_wormhole" then
+        elseif event[1] == "stargate_stargate_engaged" then
             if config.await_wormhole then
                 repeat
                     sleep()

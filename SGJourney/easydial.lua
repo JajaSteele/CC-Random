@@ -1,4 +1,4 @@
-local script_version = "1.36"
+local script_version = "1.37"
 
 local sg = peripheral.find("basic_interface") or peripheral.find("crystal_interface") or peripheral.find("advanced_crystal_interface")
 local env_detector = peripheral.find("environmentDetector")
@@ -17,7 +17,7 @@ local function closeIris()
 end
 
 local function openIris()
-    if sg.closeIris then
+    if sg.openIris then
         if relay then
             relay.setAnalogOutput("front", 15)
         else
@@ -92,7 +92,7 @@ if config.iris_anti_kawoosh == nil then config.iris_anti_kawoosh = false end
 if config.iris_protection == nil then config.iris_protection = false end
 
 print("Checking for iris..")
-if sg.getIrisProgressPercentage() > 50 then
+if sg.getIrisProgressPercentage and sg.getIrisProgressPercentage() > 50 then
     openIris()
     closeIris()
 else
@@ -754,7 +754,7 @@ local function dialThread()
                     if config.iris_anti_kawoosh then
                         closeIris()
                     end
-                    sg.engageStargate()
+                    --sg.engageStargate()
                 end
                 address[k].dialing = false
                 address[k].dialed = true
